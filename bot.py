@@ -102,7 +102,9 @@ BOT_TOKEN = os.getenv("BOT_TOKEN") or base64.b64decode(_BOT_TOKEN_ENC).decode("u
 # ---- Brand / contact block (single source of truth) ----
 BRAND_NAME = "THE LIGHT UPDATED"
 BRAND_BOT_URL = "https://t.me/THELIGHTUPDATEDBOT"
-BRAND_CHANNEL_URL = "https://t.me/THELIGHTSMSUPDATED01"
+# The live numbers channel — this is what the group's CHANNEL button opens.
+BRAND_CHANNEL_URL = "https://t.me/THELIGHTNUMBERUPDATED01"
+# Kept as an alias: several older blocks still read the "numbers" name.
 BRAND_NUMBER_URL = "https://t.me/THELIGHTNUMBERUPDATED01"
 BRAND_OTP_GROUP_URL = "https://t.me/THELIGHTSMSUPDATED01"
 BRAND_SUPPORT_URL = "https://t.me/MARCUSKAYODETHELIGHTUPDATED0"
@@ -1477,6 +1479,9 @@ def init_db():
         c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('number_link', ?)", (BRAND_NUMBER_URL,))
         c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('channel_link', ?)", (BRAND_CHANNEL_URL,))
         c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('otp_group_link', ?)", (BRAND_OTP_GROUP_URL,))
+        # OTP-group card buttons: NUMBER -> bot, CHANNEL -> numbers channel.
+        c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('otp_number_button_url', ?)", (BRAND_BOT_URL,))
+        c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('otp_channel_button_url', ?)", (BRAND_CHANNEL_URL,))
         c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('cooldown', '60')")
         c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('num_per_request', '1')")
         c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('otp_price', '0.006')")
@@ -1548,6 +1553,46 @@ def init_db():
                 logger.info("Rebrand migration applied: %s", BRAND_NAME)
         except Exception as _bm:
             logger.warning("Rebrand migration skipped: %s", _bm)
+        # ---- One-shot fix for the crossed group buttons (existing DBs) ----
+        # number_link held the channel and channel_link held an old channel,
+        # so every group OTP card sent NUMBER to the channel and CHANNEL
+        # somewhere else. Rewrite only values that are still an old shipped
+        # default; a link the admin typed himself is left alone.
+        try:
+            c.execute("SELECT value FROM bot_settings WHERE key='otp_links_v10'")
+            if not c.fetchone():
+                _legacy_chan = {
+                    '', 'None', 'https://t.me/THELIGHTSMSUPDATED01',
+                    'https://t.me/THELIGHTNUMBERUPDATED01',
+                    'https://t.me/Anonmatrixx_channel', '@Anonmatrixx_channel',
+                }
+                _legacy_bot = {
+                    '', 'None', 'https://t.me/Anon_MatrixxV3bot',
+                    '@Anon_MatrixxV3bot', 'https://t.me/THELIGHTSMSUPDATED01',
+                }
+                for _k, _legacy, _new in (
+                    ('bot_link', _legacy_bot, BRAND_BOT_URL),
+                    ('channel_link', _legacy_chan, BRAND_CHANNEL_URL),
+                    ('number_link', _legacy_chan | _legacy_bot, BRAND_BOT_URL),
+                ):
+                    c.execute("SELECT value FROM bot_settings WHERE key=?", (_k,))
+                    _row = c.fetchone()
+                    if _row is None or str(_row[0]).strip() in _legacy:
+                        c.execute("INSERT OR REPLACE INTO bot_settings (key, value) "
+                                  "VALUES (?, ?)", (_k, _new))
+                # The two dedicated button settings are created empty above
+                # only if missing, so force the correct defaults here.
+                c.execute("INSERT OR REPLACE INTO bot_settings (key, value) "
+                          "VALUES ('otp_number_button_url', ?)", (BRAND_BOT_URL,))
+                c.execute("INSERT OR REPLACE INTO bot_settings (key, value) "
+                          "VALUES ('otp_channel_button_url', ?)", (BRAND_CHANNEL_URL,))
+                c.execute("INSERT OR REPLACE INTO bot_settings (key, value) "
+                          "VALUES ('otp_links_v10', '1')")
+                conn.commit()
+                logger.info("OTP group button links migrated: NUMBER=%s CHANNEL=%s",
+                            BRAND_BOT_URL, BRAND_CHANNEL_URL)
+        except Exception as _lm:
+            logger.warning("OTP link migration skipped: %s", _lm)
         # Ensure no duplicate numbers across users (migration for existing DBs)
         try:
             c.execute("SELECT user_id, assigned_number FROM users WHERE assigned_number IS NOT NULL AND assigned_number != ''")
@@ -4978,6 +5023,214 @@ def get_pending_withdrawals():
     conn.close()
     return rows
 
+
+# Pending-withdrawal screen: how many full cards fit on one page without
+# blowing Telegram's 4096-char limit, and the page each open screen is on so
+# approving one request does not bounce the admin back to page 1.
+_PENDING_WD_PAGE_SIZE = 3
+_PENDING_WD_PAGE = {}  # (chat_id, message_id) -> page index
+
+
+def get_pending_withdrawals_full(limit=100):
+    """Pending requests with every stored field (account no, name, bank)."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            c = conn.cursor()
+            c.execute("""SELECT id, user_id, amount, payment_method, timestamp,
+                                phone, full_name, address
+                         FROM withdrawal_requests
+                         WHERE status='pending'
+                         ORDER BY COALESCE(timestamp, '') ASC
+                         LIMIT ?""", (int(limit),))
+            return c.fetchall() or []
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.error(f"get_pending_withdrawals_full failed: {e}")
+        return []
+
+
+def _withdrawal_details_from_row(phone, full_name, address):
+    """Rebuild the details dict that create_withdrawal_request flattened.
+
+    The request wizard stores the account number in `phone`, the holder in
+    `full_name`, and everything else (bank, UPI, wallet, currency…) as a JSON
+    blob in `address`. The old summary view selected none of those columns,
+    which is why the admin panel showed only id / user / amount.
+    """
+    details = {}
+    if phone not in (None, ""):
+        details["phone"] = str(phone)
+    if full_name not in (None, ""):
+        details["full_name"] = str(full_name)
+    txt = str(address or "").strip()
+    if txt:
+        if txt.startswith("{") and txt.endswith("}"):
+            try:
+                parsed = json.loads(txt)
+            except Exception:
+                parsed = None
+            if isinstance(parsed, dict):
+                for k, v in parsed.items():
+                    if v not in (None, "", {}) and str(k) not in details:
+                        details[str(k)] = v
+                return details
+        details["address"] = txt
+    return details
+
+
+def _pending_wd_time(ts):
+    """Request timestamp as a short readable string (raw value if unparsable)."""
+    s = str(ts or "").strip()
+    if not s:
+        return "N/A"
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S.%f"):
+        try:
+            return datetime.strptime(s[:26], fmt).strftime("%d %b %Y, %H:%M")
+        except Exception:
+            continue
+    return html_mod.escape(s)
+
+
+def format_pending_withdrawal_block(row, index=None, total=None):
+    """One pending request with the same full detail as the arrival alert."""
+    vals = list(row) + [None] * 8
+    req_id, uid, amount, method, ts, phone, full_name, address = vals[:8]
+    details = _withdrawal_details_from_row(phone, full_name, address)
+    try:
+        amount_f = float(amount or 0)
+    except (TypeError, ValueError):
+        amount_f = 0.0
+    u = get_user(uid)
+    uname = (u[1] if u and len(u) > 1 else "") or ""
+    tname = (u[2] if u and len(u) > 2 else "") or ""
+    tg_line = html_mod.escape(str(tname)) if tname else "N/A"
+    if uname:
+        tg_line += f" (@{html_mod.escape(str(uname))})"
+
+    acc = html_mod.escape(_wd_first(details, (
+        "phone", "account_number", "others_account", "withdraw_phone",
+        "number", "account", "acct", "acct_no", "account_no")))
+    upi = html_mod.escape(_wd_first(details, ("upi_id", "withdraw_upi", "upi")))
+    addr = html_mod.escape(_wd_first(details, (
+        "address", "withdraw_address", "wallet", "crypto_address",
+        "usdt_address", "bep20")))
+    holder = html_mod.escape(_wd_first(details, (
+        "full_name", "account_holder", "holder", "withdraw_name",
+        "others_holder", "name", "beneficiary")))
+    bank = html_mod.escape(_wd_first(details, ("bank_name", "others_bank", "bank",
+                                               "ifsc_bank")))
+    currency = html_mod.escape(_wd_first(details, ("currency", "others_currency")))
+    try:
+        rate = get_ngn_rate()
+        ngn = get_ngn_amount(amount_f)
+    except Exception:
+        rate, ngn = 0.0, 0.0
+
+    head = f"▫️ <b>Request {index}/{total}</b>" if index else "▫️ <b>Request</b>"
+    lines = [f"{head} · <code>{html_mod.escape(str(req_id))}</code>",
+             f"👤 <b>Telegram:</b> {tg_line}",
+             f"🆔 <b>User ID:</b> <code>{html_mod.escape(str(uid))}</code>",
+             f"📓 <b>Account Name:</b> {holder or 'N/A'}",
+             f"💰 <b>Amount:</b> ${amount_f:.2f} · ₦{ngn:,.2f} @ ₦{rate:,.2f}/$",
+             f"🏦 <b>Method:</b> {html_mod.escape(str(method or 'N/A').upper())}"]
+    if currency:
+        lines.append(f"💲 <b>Currency:</b> {currency}")
+    if acc:
+        lines.append(f"📱 <b>Account No:</b> <code>{acc}</code>")
+    if upi:
+        lines.append(f"📱 <b>UPI ID:</b> <code>{upi}</code>")
+    if bank:
+        lines.append(f"🏦 <b>Bank:</b> {bank}")
+    if addr:
+        lines.append(f"📝 <b>Address / Wallet:</b> <code>{addr}</code>")
+    # Anything else the wizard collected still gets shown, so no field the
+    # admin needs can be silently dropped from the panel.
+    shown = {acc, upi, addr, holder, bank, currency}
+    for k, v in details.items():
+        if str(k) in ("phone", "full_name", "address", "upi_id",
+                      "account_number", "bank_name", "currency"):
+            continue
+        if v in (None, "", {}) or isinstance(v, (dict, list)):
+            continue
+        val = html_mod.escape(str(v))
+        if val in shown:
+            continue
+        lines.append(f"• <b>{html_mod.escape(str(k).replace('_', ' ').title())}:</b> {val}")
+    if not (acc or upi or addr or holder or bank):
+        lines.append("⚠️ <b>No account details saved on this request.</b>")
+    lines.append(f"🕒 <b>Requested:</b> {_pending_wd_time(ts)}")
+    lines.append("─────────────────")
+    return "\n".join(lines)
+
+
+def render_pending_withdrawals(chat_id, msg_id, page=0):
+    """Pending withdrawals with full details and per-request Approve/Reject."""
+    rows = get_pending_withdrawals_full()
+    total = len(rows)
+    per = _PENDING_WD_PAGE_SIZE
+    pages = max(1, (total + per - 1) // per)
+    try:
+        page = int(page or 0)
+    except (TypeError, ValueError):
+        page = 0
+    page = max(0, min(page, pages - 1))
+    _PENDING_WD_PAGE[(chat_id, msg_id)] = page
+    page_rows = rows[page * per:(page + 1) * per] if total else []
+
+    text = "💳 <b>Pending Withdrawals</b>\n━━━━━━━━━━━━━━━━━━━━━\n"
+    if not total:
+        text += "No pending requests."
+    else:
+        text += (f"<b>{total}</b> waiting · page {page + 1}/{pages}\n"
+                 "━━━━━━━━━━━━━━━━━━━━━\n")
+        text += "\n".join(
+            format_pending_withdrawal_block(r, page * per + i + 1, total)
+            for i, r in enumerate(page_rows))
+    if len(text) > 4000:
+        text = text[:3950] + "\n…(truncated, approve one to see the rest)"
+
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    for r in page_rows:
+        rid = str(r[0])
+        markup.add(
+            ibtn(f"✅ Approve {rid[:8]}", callback_data=f"wd_approve|{rid}",
+                 style="success", icon="checkmark"),
+            ibtn(f"❌ Reject {rid[:8]}", callback_data=f"wd_reject|{rid}",
+                 style="danger", icon="cross"),
+        )
+    nav = []
+    if page > 0:
+        nav.append(ibtn("Prev", callback_data=f"admin_withdrawals|{page - 1}",
+                        style="primary", icon="back"))
+    if page < pages - 1:
+        nav.append(ibtn("Next", callback_data=f"admin_withdrawals|{page + 1}",
+                        style="primary", icon="strelka_right"))
+    if nav:
+        markup.add(*nav)
+    markup.add(ibtn("Refresh", callback_data=f"admin_withdrawals|{page}",
+                    style="primary", icon="refresh"))
+    markup.add(ibtn("Back", callback_data="admin_panel", style="danger", icon="back"))
+
+    try:
+        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML",
+                              reply_markup=markup, disable_web_page_preview=True)
+        return True
+    except Exception as e:
+        low = str(e).lower()
+        if "not modified" in low:
+            return True
+        logger.warning(f"pending withdrawals render failed: {e}")
+        try:
+            bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup,
+                             disable_web_page_preview=True)
+            return True
+        except Exception as e2:
+            logger.error(f"pending withdrawals send failed: {e2}")
+            return False
+            return False
+
 def approve_withdrawal(req_id, admin_id, reason=""):
     # The whole read-modify-write runs inside the lock: taking the lock only
     # around connect() left the balance check and both UPDATEs unprotected.
@@ -6933,12 +7186,47 @@ def send_otp_to_user_and_group(date_str, number, sms, app_name=None, service_hin
     except Exception as rt_err:
         logger.debug(f"Real-time OTP to admin failed: {rt_err}")
 
+def _clean_tme_url(value):
+    """Normalise a t.me link / @username to https://t.me/<name>, else ''.
+
+    Anything that is not a real Telegram link (a bare name, a phone number, an
+    empty setting left behind by an old admin edit) returns '' so the caller
+    falls back to the shipped brand value instead of printing a dead button.
+    """
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    if s.startswith("@"):
+        s = "https://t.me/" + s[1:]
+    m = re.match(r"^(?:https?://)?(?:www\.)?t\.me/(?:s/)?([A-Za-z0-9_+\-]{3,64})/?(?:\?.*)?$",
+                 s, re.I)
+    if not m:
+        return ""
+    return "https://t.me/" + m.group(1)
+
+
 def _otp_group_links():
-    """URLs for the OTP group's NUMBER / CHANNEL buttons."""
-    bot_link = get_setting('bot_link') or BRAND_BOT_URL
-    number_link = get_setting('number_link') or BRAND_NUMBER_URL or bot_link
-    channel_link = get_setting('channel_link') or BRAND_CHANNEL_URL
-    return number_link, channel_link
+    """(NUMBER button url, CHANNEL button url) for the OTP group card.
+
+    NUMBER opens the bot (users fetch a number there), CHANNEL opens the
+    numbers channel. The two used to be crossed — number_link held the
+    channel and channel_link held an old channel — so every group card sent
+    people to the wrong place. Order matters: an explicit
+    otp_number_button_url / otp_channel_button_url wins, then bot_link /
+    channel_link, then the shipped brand values. Both are validated, so a
+    junk or swapped value can never produce a crossed pair again.
+    """
+    bot_url = (_clean_tme_url(get_setting('otp_number_button_url'))
+               or _clean_tme_url(get_setting('bot_link'))
+               or BRAND_BOT_URL)
+    chan_url = (_clean_tme_url(get_setting('otp_channel_button_url'))
+                or _clean_tme_url(get_setting('channel_link'))
+                or BRAND_CHANNEL_URL)
+    if bot_url == chan_url:
+        # Same target on both buttons is the bug all over again: keep the
+        # bot link on NUMBER and pin CHANNEL to the shipped channel.
+        chan_url = BRAND_CHANNEL_URL if bot_url != BRAND_CHANNEL_URL else BRAND_BOT_URL
+    return bot_url, chan_url
 
 
 def _otp_group_url():
@@ -7633,20 +7921,25 @@ def _otp_card_parts(number, otp, service=None, iso=None, *, sms_text=None,
             markup.row(*money_cells)
 
     if for_group:
-        link_buttons = []
-        if number_link:
-            link_buttons.append(card_button("NUMBER", style="primary",
-                                            icon="phone", url=number_link))
-        if channel_link:
-            link_buttons.append(card_button("CHANNEL", style="primary",
-                                            icon="announcement", url=channel_link))
-        if link_buttons:
-            markup.row(*link_buttons)
+        # NUMBER always opens the bot, CHANNEL always opens the numbers
+        # channel. Resolved through one validated helper so a stale or
+        # crossed setting can never swap them again, and both buttons are
+        # always present so neither link disappears from the group card.
+        _num_url, _chan_url = _otp_group_links()
+        link_buttons = [
+            card_button("NUMBER", style="primary", icon="phone",
+                        url=_clean_tme_url(number_link) or _num_url),
+            card_button("CHANNEL", style="primary", icon="announcement",
+                        url=_clean_tme_url(channel_link) or _chan_url),
+        ]
+        markup.row(*link_buttons)
 
     if (not for_group) and _card_flag('otp_card_botlink'):
-        link = channel_link or get_setting('bot_link') or ''
-        if link:
-            markup.row(ibtn("BOT", url=link, style="primary", icon="link"))
+        # The DM's extra button is labelled BOT, so it must open the bot —
+        # it used to open the channel because it read channel_link first.
+        _bot_url = _otp_group_links()[0]
+        if _bot_url:
+            markup.row(ibtn("BOT", url=_bot_url, style="primary", icon="link"))
 
     kb = markup.to_dict()
     if not kb.get("inline_keyboard"):
@@ -7880,11 +8173,12 @@ def send_to_telegram_group(text, otp_code, number, kb=None):
     `kb` is the reference-format keyboard from build_otp_group_message();
     without it a plain copy/bot-link fallback keyboard is built.
     """
-    bot_link = get_setting('bot_link') or BRAND_BOT_URL
+    bot_link, channel_link = _otp_group_links()
     if not kb:
         kb = {"inline_keyboard": [[
             {"text": "⧉ Copy OTP", "copy_text": {"text": str(otp_code)}}],
-            [{"text": "BOT LINK", "url": bot_link}]]}
+            [{"text": "NUMBER", "url": bot_link},
+             {"text": "CHANNEL", "url": channel_link}]]}
     # This posts through the raw Bot API, so it never reaches the send_message
     # wrapper that upgrades emoji elsewhere. Premiumize here as well, otherwise
     # the OTP groups get plain unicode while every other message is premium.
@@ -12293,6 +12587,8 @@ EDITABLE_SETTINGS = {
     'support_link':     ('Support Link', 'str'),
     'watermark':        ('Watermark', 'str'),
     'bot_link':         ('Bot Link', 'str'),
+    'otp_number_button_url': ('OTP Group NUMBER Button Link (bot)', 'str'),
+    'otp_channel_button_url': ('OTP Group CHANNEL Button Link', 'str'),
     'otp_group_link':   ('OTP Group Link', 'str'),
     'referral_reward':  ('Referral Reward ($)', 'float'),
     'referral_otp_threshold': ('Referral OTP Threshold', 'int'),
@@ -12785,6 +13081,8 @@ def handle_admin_callback(call, data, chat_id, msg_id):
         return
 
     if data.startswith("admin_list_users"):
+        # The avatar posted for a user detail belongs to that screen only.
+        _clear_user_photo(chat_id)
         # Support pagination: admin_list_users or admin_list_users|PAGE
         page = 0
         if "|" in data:
@@ -12935,16 +13233,11 @@ def handle_admin_callback(call, data, chat_id, msg_id):
         else:
             markup.add(ibtn("Ban", callback_data=f"admin_quick_ban|{uid}", style="danger", icon="ban"))
         markup.add(ibtn("Back to Users", callback_data="admin_list_users", style="primary", icon="back"))
-        try:
-            bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=markup)
-        except Exception as e:
-            logger.warning(f"admin_user_detail edit failed: {e}")
-            # Fallback: send as new message
-            try:
-                bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
-            except Exception:
-                bot.answer_callback_query(call.id, "Error displaying user detail")
-        bot.answer_callback_query(call.id)
+        # Avatar (best-effort) + detail card with the action buttons.
+        if not _render_user_detail_card(chat_id, msg_id, uid, text, markup):
+            bot.answer_callback_query(call.id, "Error displaying user detail")
+        else:
+            bot.answer_callback_query(call.id)
         return
 
     if data.startswith("admin_quick_add_bal"):
@@ -13039,23 +13332,15 @@ def handle_admin_callback(call, data, chat_id, msg_id):
         bot.edit_message_text("Send <b>user_id</b> and <b>amount</b> to deduct:", chat_id, msg_id, parse_mode="HTML", reply_markup=markup)
         return
 
-    if data == "admin_withdrawals":
-        pending = get_pending_withdrawals()
-        text = "💳 <b>Pending Withdrawals</b>\n━━━━━━━━━━━━━━━━━━━━━\n"
-        if not pending:
-            text += "No pending requests."
-        else:
-            for w in pending:
-                req_id, uid, amount, method, ts = w
-                text += f"ID: {req_id[:6]}\nUser: <code>{uid}</code>\n${amount:.2f} | {method}\n{ts}\n───────────\n"
-            text += f"\nTotal: {len(pending)}"
-        markup = types.InlineKeyboardMarkup(row_width=2)
-        if pending:
-            markup.add(ibtn("Approve", callback_data="admin_approve_withdrawal", style="success", icon="checkmark"))
-            markup.add(ibtn("Reject", callback_data="admin_reject_withdrawal", style="danger", icon="cross"))
-        markup.add(ibtn("Refresh", callback_data="admin_withdrawals", style="primary", icon="refresh"))
-        markup.add(ibtn("Back", callback_data="admin_panel", style="danger", icon="back"))
-        bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML", reply_markup=markup)
+    if data.startswith("admin_withdrawals"):
+        page = 0
+        if "|" in data:
+            try:
+                page = int(data.split("|", 1)[1])
+            except (ValueError, IndexError):
+                page = 0
+        if not render_pending_withdrawals(chat_id, msg_id, page):
+            bot.answer_callback_query(call.id, "Error loading withdrawals")
         return
 
     if data == "admin_approve_withdrawal":
@@ -13087,12 +13372,16 @@ def handle_admin_callback(call, data, chat_id, msg_id):
                 except Exception:
                     pass
             bot.answer_callback_query(call.id, "\u2705 Withdrawal approved", show_alert=True)
-            try:
-                bot.edit_message_text(
-                    f"\u2705 <b>WITHDRAWAL APPROVED</b>\nRequest <code>{req_id}</code> was approved.",
-                    chat_id, msg_id, parse_mode="HTML")
-            except Exception:
-                pass
+            # Stay on the same page of the full-detail list instead of
+            # replacing it with a one-line confirmation.
+            _page = _PENDING_WD_PAGE.get((chat_id, msg_id), 0)
+            if not render_pending_withdrawals(chat_id, msg_id, _page):
+                try:
+                    bot.edit_message_text(
+                        f"\u2705 <b>WITHDRAWAL APPROVED</b>\nRequest <code>{req_id}</code> was approved.",
+                        chat_id, msg_id, parse_mode="HTML")
+                except Exception:
+                    pass
         else:
             bot.answer_callback_query(call.id, f"\u274c {result}", show_alert=True)
         return
@@ -13113,12 +13402,14 @@ def handle_admin_callback(call, data, chat_id, msg_id):
                 except Exception:
                     pass
             bot.answer_callback_query(call.id, "\u274c Withdrawal rejected", show_alert=True)
-            try:
-                bot.edit_message_text(
-                    f"\u274c <b>WITHDRAWAL REJECTED</b>\nRequest <code>{req_id}</code> was rejected.",
-                    chat_id, msg_id, parse_mode="HTML")
-            except Exception:
-                pass
+            _page = _PENDING_WD_PAGE.get((chat_id, msg_id), 0)
+            if not render_pending_withdrawals(chat_id, msg_id, _page):
+                try:
+                    bot.edit_message_text(
+                        f"\u274c <b>WITHDRAWAL REJECTED</b>\nRequest <code>{req_id}</code> was rejected.",
+                        chat_id, msg_id, parse_mode="HTML")
+                except Exception:
+                    pass
         else:
             bot.answer_callback_query(call.id, f"\u274c {result}", show_alert=True)
         return
@@ -13141,7 +13432,9 @@ def handle_admin_callback(call, data, chat_id, msg_id):
                     pass
         else:
             bot.answer_callback_query(call.id, f"❌ {result}", show_alert=True)
-        handle_admin_callback(call, "admin_withdrawals", chat_id, msg_id)
+        handle_admin_callback(call,
+                              f"admin_withdrawals|{_PENDING_WD_PAGE.get((chat_id, msg_id), 0)}",
+                              chat_id, msg_id)
         return
 
     if data == "admin_reject_withdrawal":
@@ -15115,6 +15408,131 @@ def get_user_otp_logs(user_id, limit=10):
         return []
 
 
+# ---- Profile photos in the admin user screens --------------------------
+# Telegram rate-limits get_user_profile_photos, so a file_id is cached per
+# user. The message id of the avatar we last posted is kept per chat so it can
+# be deleted when the admin opens another user or goes back to the list.
+_USER_PHOTO_CACHE = {}   # user_id -> (file_id or "", cached_at)
+_USER_PHOTO_MSG = {}     # chat_id -> message_id of the profile photo we posted
+_PROFILE_PHOTO_TTL = 900
+
+
+def _profile_photo_file_id(user_id, force=False):
+    """file_id of a user's Telegram avatar ("" when they have none/hidden)."""
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return ""
+    now = time.time()
+    hit = _USER_PHOTO_CACHE.get(uid)
+    if hit and not force and (now - hit[1]) < _PROFILE_PHOTO_TTL:
+        return hit[0]
+    file_id = ""
+    try:
+        photos = bot.get_user_profile_photos(uid, limit=1)
+        lst = getattr(photos, "photos", None) or []
+        if lst:
+            sizes = lst[0] or []
+            if sizes:
+                file_id = getattr(sizes[-1], "file_id", "") or ""
+    except Exception as e:
+        logger.debug(f"profile photo lookup failed for {uid}: {e}")
+    if not file_id:
+        # Fallback for accounts the bot cannot query directly.
+        try:
+            chat = bot.get_chat(uid)
+            photo = getattr(chat, "photo", None)
+            file_id = (getattr(photo, "big_file_id", "") or
+                       getattr(photo, "small_file_id", "") or "")
+        except Exception:
+            file_id = ""
+    _USER_PHOTO_CACHE[uid] = (file_id, now)
+    return file_id
+
+
+def _user_photo_caption(user_id):
+    """Short caption that rides under the profile photo (Telegram caps at 1024)."""
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        uid = user_id
+    user = get_user(uid)
+    name = "N/A"
+    uname = ""
+    country = "N/A"
+    balance = 0.0
+    if user:
+        uname = (user[1] or "") if len(user) > 1 else ""
+        first = (user[2] or "") if len(user) > 2 else ""
+        last = (user[3] or "") if len(user) > 3 else ""
+        country = str((user[4] if len(user) > 4 else "") or "N/A")
+        balance = float((user[10] if len(user) > 10 and user[10] is not None else 0.0) or 0.0)
+        name = " ".join(p for p in (first, last) if p) or (f"@{uname}" if uname else str(uid))
+    cap = (f"{pe('profile', '👤')} <b>{html_mod.escape(str(name))}</b>\n"
+           f"👤 @{html_mod.escape(str(uname)) if uname else 'N/A'}\n"
+           f"🆔 <code>{html_mod.escape(str(uid))}</code>\n"
+           f"{country_flag(country)} {html_mod.escape(country)} · "
+           f"💰 ${balance:.2f}")
+    return cap[:1000]
+
+
+def _clear_user_photo(chat_id):
+    """Delete the avatar message we posted earlier in this chat, if any."""
+    mid = _USER_PHOTO_MSG.pop(chat_id, None)
+    if not mid:
+        return
+    try:
+        bot.delete_message(chat_id, mid)
+    except Exception as e:
+        logger.debug(f"profile photo cleanup failed: {e}")
+
+
+def _render_user_detail_card(chat_id, msg_id, uid, text, markup):
+    """Show the user's avatar, then the detail card.
+
+    The avatar is best-effort: no photo / privacy setting / API error just
+    falls back to the text card exactly as before. The action buttons always
+    ride on the text message, because Telegram cannot edit a photo message
+    into text — that would break Add Balance / Ban / Message User.
+    """
+    _clear_user_photo(chat_id)
+    photo = _profile_photo_file_id(uid)
+    if photo:
+        try:
+            bot.delete_message(chat_id, msg_id)
+        except Exception:
+            pass
+        try:
+            sent = bot.send_photo(chat_id, photo, caption=_user_photo_caption(uid),
+                                  parse_mode="HTML")
+            _USER_PHOTO_MSG[chat_id] = getattr(sent, "message_id", None)
+            photo = True
+        except Exception as e:
+            logger.warning(f"profile photo send failed for {uid}: {e}")
+            photo = False
+    else:
+        photo = False
+    if not photo:
+        try:
+            bot.edit_message_text(text, chat_id, msg_id, parse_mode="HTML",
+                                  reply_markup=markup, disable_web_page_preview=True)
+            return True
+        except Exception as e:
+            logger.warning(f"admin_user_detail edit failed: {e}")
+    try:
+        bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup,
+                         disable_web_page_preview=True)
+        return True
+    except Exception as e:
+        logger.warning(f"admin_user_detail send failed: {e}")
+        try:
+            bot.send_message(chat_id, strip_html_tags(text), reply_markup=markup)
+            return True
+        except Exception as e2:
+            logger.error(f"admin_user_detail fallback failed: {e2}")
+            return False
+
+
 @bot.message_handler(func=lambda msg: msg.text and msg.text.strip().lower().startswith('/checkuser') and is_admin(msg.from_user.id))
 def checkuser_handler(message):
     """Admin command: /checkuser <user_id> — shows balance and OTP count."""
@@ -15161,6 +15579,14 @@ def checkuser_handler(message):
         f"━━━━━━━━━━━━━━━"
     )
 
+    # Avatar first (best-effort), then the same info block as before.
+    try:
+        _photo = _profile_photo_file_id(uid)
+        if _photo:
+            bot.send_photo(message.chat.id, _photo,
+                           caption=_user_photo_caption(uid), parse_mode="HTML")
+    except Exception as e:
+        logger.debug(f"checkuser photo failed for {uid}: {e}")
     bot.reply_to(message, text, parse_mode="HTML")
 
 
