@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-MATRIXX PREMIUM SMS BOT – Final Fixed Version
+THE LIGHT UPDATED SMS BOT – Final Fixed Version
 - /start works reliably with error handling
 - Premium emoji IDs for WhatsApp (5233354831984353090) and Togo flag (5294097669688415562)
 - Number assignment message uses premium emojis in a clean layout
@@ -96,8 +96,19 @@ except Exception as _e:
 # =========================== CONFIGURATION ===========================
 # Bot token stored base64-encoded to avoid a plain-text token in source.
 # Decodes to the bot token; env var BOT_TOKEN overrides it.
-_BOT_TOKEN_ENC = "ODk1ODY2OTI2ODpBQUZQMjhuQmtHa1VOOHRCTS1oS1l3WEpVLWEtZkt0WG5Nbw=="
+_BOT_TOKEN_ENC = "ODkwMjQ5Mzg3MzpBQUhhMjZSUzZGekkzMWpfMjdTR2ZGaEVsdzhyeU0xMzdXZw=="
 BOT_TOKEN = os.getenv("BOT_TOKEN") or base64.b64decode(_BOT_TOKEN_ENC).decode("utf-8")
+
+# ---- Brand / contact block (single source of truth) ----
+BRAND_NAME = "THE LIGHT UPDATED"
+BRAND_BOT_URL = "https://t.me/THELIGHTUPDATEDBOT"
+BRAND_CHANNEL_URL = "https://t.me/THELIGHTSMSUPDATED01"
+BRAND_NUMBER_URL = "https://t.me/THELIGHTNUMBERUPDATED01"
+BRAND_OTP_GROUP_URL = "https://t.me/THELIGHTSMSUPDATED01"
+BRAND_SUPPORT_URL = "https://t.me/MARCUSKAYODETHELIGHTUPDATED0"
+# Previous owner id from the MATRIXX build; revoked by the migration below.
+LEGACY_ADMIN_IDS = (8921746989,)
+
 
 # Temp email services - free, no API key required.
 # Primary: mail.tm (account+token, full message bodies, reliable)
@@ -106,7 +117,7 @@ MAILTM_BASE = "https://api.mail.tm"
 TEMPMAILIO_BASE = "https://api.internal.temp-mail.io/api/v3"
 TEMP_EMAIL_POLL_SECONDS = 2  # fast polling
 TEMP_EMAIL_FULL_BODY = True  # deliver the complete email body, no OTP extraction
-ADMIN_ID = int(os.getenv("ADMIN_ID", "8921746989"))
+ADMIN_ID = int(os.getenv("ADMIN_ID", "8811759567"))
 EXTRA_ADMINS = []
 
 WSS_URL = "wss://ivasms.qzz.io:2087/livesms?token=eyJpdiI6InlUVmNva1RlSU8vMWZaVm1zTTB1QUE9PSIsInZhbHVlIjoicDZMSXNxWmJGZC81Qy9BbzhBUVR3N0hLTXpiU0xXdDUrZXBmNjd0MmZsS295ZGZ4ay9qcktSQ1p4cDFZVlJTYlQ4dFFBcUo1TzZaMHdEUXZxVy8xTXFKQng4ekoyU0FzL2VkRkhDRkQ2Wkdxc0s2TmpoSi9acGlydi9sN0FhMVJISHQ3TUJOSXNFamNndTlrVWRMeFpLTU83VkZROEtLUGtQbld0aU5JcGRLQ2lPL3dHdzk1ZXlXc3pYMy84VkduU3Z1dmllSlBDQ3RKVElEc215QTBvRVkyVkVHclQ0Z3ExOFVWNFpkb3lMdWpHeDhWTG1yWllUbEgwemtQYTNyL2ROQmZuRlp3M1VDbjc3RWdNK1JKRU5abGRHNFR0d1VWZE13K2tOdjVxSEE0clpWbUxPZDFvaXdJUjhtS3AvTllKY2dDNCs3b0N6QWptck9zN3Z0MDFqaUh0bVFZOUNMdTNITEVKWnMwdHJ3aHc5V29HL2s5OGZqN3NINmg1VEpyTHQwdXllV1NXR2hDZzVKSXpIblJUcUFZVlZ0NDhTNm1aeEhscXlyVVZDRVNlRFQvUngxQmNTL0FiZCtUOVB4SllwVmc4RjBtUDZLZDBKblh6WERjVWFXdk91Vk1aNVJwcGVFTGhxN3QrWmF5VVNRSTZWUG1PTXowNEptTmk1bE16TGZtRWZPZGN6aGUxSk5MWUtsSzJnPT0iLCJtYWMiOiI5YzdiYTE3M2E3OTViMDlmMmU4Yjc1N2FlZmMwNmUzOWU5NDE1ZDIyMWY0Yzk4ZjgzNGU4MDU3Yjg2YzMxZjY3IiwidGFnIjoiIn0%3D&user=81d1d9839bdd2141f706d3cf6ee686ef"
@@ -1460,15 +1471,19 @@ def init_db():
             c.execute("INSERT OR IGNORE INTO admins (user_id) VALUES (?)", (eid,))
         c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('force_sub_enabled', '0')")
         c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('otp_groups', '[]')")
-        c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('watermark', 'MATRIXX PREMIUM')")
-        c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('support_link', 'https://t.me/Jibohu1')")
+        c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('watermark', ?)", (BRAND_NAME,))
+        c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('support_link', ?)", (BRAND_SUPPORT_URL,))
+        c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('bot_link', ?)", (BRAND_BOT_URL,))
+        c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('number_link', ?)", (BRAND_NUMBER_URL,))
+        c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('channel_link', ?)", (BRAND_CHANNEL_URL,))
+        c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('otp_group_link', ?)", (BRAND_OTP_GROUP_URL,))
         c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('cooldown', '60')")
         c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('num_per_request', '1')")
         c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('otp_price', '0.006')")
         # OTP card format knobs (Admin Panel -> OTP Card)
         for _k, _v in (
             ('otp_card_on', '1'),
-            ('otp_card_header', 'Matrixx'),
+            ('otp_card_header', BRAND_NAME),
             ('otp_card_lang', 'EN'),
             ('otp_card_show_app', '1'),
             ('otp_card_show_number', '1'),
@@ -1490,6 +1505,49 @@ def init_db():
         ):
             c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES (?, ?)", (_k, _v))
         c.execute("INSERT OR IGNORE INTO bot_settings (key, value) VALUES ('maintenance', '0')")
+        # ---- One-shot rebrand migration (existing databases) -------------
+        # Only rewrites values still holding an old shipped default, so a
+        # setting the admin already customised is never overwritten.
+        try:
+            c.execute("SELECT value FROM bot_settings WHERE key='brand_v9_applied'")
+            if not c.fetchone():
+                _old_defaults = {
+                    'watermark': {'MATRIXX PREMIUM', 'Matrixx', '', 'None'},
+                    'support_link': {'https://t.me/Jibohu1', '@Jibohu1', '', 'None'},
+                    'bot_link': {'https://t.me/Anon_MatrixxV3bot', '@Anon_MatrixxV3bot', '', 'None'},
+                    'number_link': {'https://t.me/Anon_MatrixxV3bot', '', 'None'},
+                    'channel_link': {'https://t.me/Anonmatrixx_channel', '@Anonmatrixx_channel', '', 'None'},
+                    'otp_card_header': {'Matrixx', '', 'None'},
+                }
+                _new_values = {
+                    'watermark': BRAND_NAME,
+                    'support_link': BRAND_SUPPORT_URL,
+                    'bot_link': BRAND_BOT_URL,
+                    'number_link': BRAND_NUMBER_URL,
+                    'channel_link': BRAND_CHANNEL_URL,
+                    'otp_card_header': BRAND_NAME,
+                }
+                for _k, _olds in _old_defaults.items():
+                    c.execute("SELECT value FROM bot_settings WHERE key=?", (_k,))
+                    _row = c.fetchone()
+                    if _row is None or str(_row[0]) in _olds:
+                        c.execute("INSERT OR REPLACE INTO bot_settings (key, value) VALUES (?, ?)",
+                                  (_k, _new_values[_k]))
+                # Revoke the old owner's admin grant (new owner inserted above).
+                for _legacy in LEGACY_ADMIN_IDS:
+                    if _legacy not in ADMIN_IDS:
+                        c.execute("DELETE FROM admins WHERE user_id=?", (_legacy,))
+                # Pre-load both channels, gating still off until the admin turns it on.
+                for _ch in (BRAND_CHANNEL_URL, BRAND_NUMBER_URL):
+                    c.execute("INSERT OR IGNORE INTO force_sub_channels "
+                              "(channel_url, description, enabled) VALUES (?, ?, 1)",
+                              (_ch, BRAND_NAME))
+                c.execute("INSERT OR REPLACE INTO bot_settings (key, value) "
+                          "VALUES ('brand_v9_applied', '1')")
+                conn.commit()
+                logger.info("Rebrand migration applied: %s", BRAND_NAME)
+        except Exception as _bm:
+            logger.warning("Rebrand migration skipped: %s", _bm)
         # Ensure no duplicate numbers across users (migration for existing DBs)
         try:
             c.execute("SELECT user_id, assigned_number FROM users WHERE assigned_number IS NOT NULL AND assigned_number != ''")
@@ -3112,7 +3170,7 @@ def show_folder_stock(chat_id, msg_id, key, page=0, cc_filter=None):
         ibtn("Refresh", callback_data=f"stock_get|{key}", style="success", icon="refresh"),
     )
     markup.row(ibtn("Remove CC", callback_data=f"stock_cc|{key}", style="danger", icon="trash"))
-    otp_link = _otp_group_links()[0]
+    otp_link = _otp_group_url()
     if otp_link:
         markup.row(ibtn("OTP Group", url=otp_link, style="success", icon="lock"))
     if pages > 1:
@@ -6090,7 +6148,7 @@ def load_data():
     for k, v in c.fetchall():
         data[k] = v
     conn.close()
-    data["watermark"] = get_setting("watermark") or "MATRIXX PREMIUM"
+    data["watermark"] = get_setting("watermark") or BRAND_NAME
     return data
 
 # =========================== BOT INIT ===========================
@@ -6877,10 +6935,23 @@ def send_otp_to_user_and_group(date_str, number, sms, app_name=None, service_hin
 
 def _otp_group_links():
     """URLs for the OTP group's NUMBER / CHANNEL buttons."""
-    bot_link = get_setting('bot_link') or 'https://t.me/Anon_MatrixxV3bot'
-    number_link = get_setting('number_link') or bot_link
-    channel_link = get_setting('channel_link') or 'https://t.me/Anonmatrixx_channel'
+    bot_link = get_setting('bot_link') or BRAND_BOT_URL
+    number_link = get_setting('number_link') or BRAND_NUMBER_URL or bot_link
+    channel_link = get_setting('channel_link') or BRAND_CHANNEL_URL
     return number_link, channel_link
+
+
+def _otp_group_url():
+    """Invite link for the OTP group itself (the 'OTP Group' buttons).
+
+    Dedicated setting so it can differ from the numbers channel; falls back
+    to the shipped brand value, then to number_link so the button is never
+    dead on an old database that predates the setting.
+    """
+    url = (get_setting('otp_group_link') or "").strip()
+    if url:
+        return url
+    return BRAND_OTP_GROUP_URL or (get_setting('number_link') or BRAND_NUMBER_URL)
 
 
 def _otp_group_iso(number, hint=None):
@@ -7093,12 +7164,12 @@ def _schedule_delete(chat_id, msg_id, delay=300):
     threading.Thread(target=_do, daemon=True).start()
 
 
-# ===================== MATRIXX OTP CARD (group post) =====================
+# ================== THE LIGHT UPDATED OTP CARD (group post) ==============
 # Every knob below is editable from Admin Panel -> OTP Card. The value here is
 # only the shipped default, used until the admin flips a switch.
 _OTP_CARD_DEFAULTS = {
     'otp_card_on': '1',
-    'otp_card_header': 'Matrixx',
+    'otp_card_header': BRAND_NAME,
     'otp_card_lang': 'EN',
     'otp_card_show_app': '1',
     'otp_card_show_number': '1',
@@ -7415,7 +7486,7 @@ def _otp_card_parts(number, otp, service=None, iso=None, *, sms_text=None,
 
     DM — number | app on the text line:
         🇳🇬 #NG 🔥 +2347🔥🔥🔥🔥2781 | HelaBet
-        [green] 🔥 NG | Matrixx
+        [green] 🔥 NG | THE LIGHT UPDATED
         [blue] Added +0.007  |  [red] Bal …
     """
     otp_plain = str(otp or '').strip()
@@ -7423,7 +7494,8 @@ def _otp_card_parts(number, otp, service=None, iso=None, *, sms_text=None,
     iso_v = str(iso or '').strip().upper() or 'UN'
     svc = normalize_app_label(service, sms_text, number,
                               extra_hints=[get_setting('default_app')])
-    header = str(header or _card_setting('otp_card_header') or 'Matrixx').strip() or 'Matrixx'
+    header = (str(header or _card_setting('otp_card_header') or BRAND_NAME).strip()
+              or BRAND_NAME)
 
     digits = re.sub(r'\D', '', str(number or ''))
     full_number = ('+' + digits) if digits else str(number or '').strip()
@@ -7808,7 +7880,7 @@ def send_to_telegram_group(text, otp_code, number, kb=None):
     `kb` is the reference-format keyboard from build_otp_group_message();
     without it a plain copy/bot-link fallback keyboard is built.
     """
-    bot_link = get_setting('bot_link') or 'https://t.me/Anon_MatrixxV3bot'
+    bot_link = get_setting('bot_link') or BRAND_BOT_URL
     if not kb:
         kb = {"inline_keyboard": [[
             {"text": "⧉ Copy OTP", "copy_text": {"text": str(otp_code)}}],
@@ -10570,10 +10642,10 @@ def show_main_menu(chat_id, user_id, first_name):
         except Exception:
             pass
         return
-    watermark = html_mod.escape(str(get_setting('watermark') or "MATRIXX PREMIUM"))
+    watermark = html_mod.escape(str(get_setting('watermark') or BRAND_NAME))
     safe_name = html_mod.escape(str(first_name or "there"))
     text = (
-        f"{pe('fire', '🔥')} <b>MATRIXX PREMIUM</b>\n"
+        f"{pe('fire', '🔥')} <b>{BRAND_NAME}</b>\n"
         f"{pe('wave', '👋')} Hey, <a href=\"tg://user?id={user_id}\">{safe_name}</a>!\n"
         f"━━━━━━━━━━━━━━━\n"
         f"{pe('phone', '📱')} Get Number · {pe('stats', '📊')} Traffic · {pe('top', '👑')} Leaderboard\n"
@@ -10597,12 +10669,12 @@ def show_main_menu(chat_id, user_id, first_name):
         plain_kb.add("WITHDRAW")
         if is_admin(user_id):
             plain_kb.add("ADMIN PANEL")
-        bot.send_message(chat_id, "MATRIXX PREMIUM\nHey! Use the menu below.", reply_markup=plain_kb)
+        bot.send_message(chat_id, f"{BRAND_NAME}\nHey! Use the menu below.", reply_markup=plain_kb)
         return
     except Exception as e2:
         logger.warning(f"show_main_menu plain failed: {e2}")
     try:
-        bot.send_message(chat_id, "MATRIXX PREMIUM — send /start again if the menu is missing.")
+        bot.send_message(chat_id, f"{BRAND_NAME} — send /start again if the menu is missing.")
     except Exception as e3:
         logger.error(f"show_main_menu total failure: {e3}")
 
@@ -11138,7 +11210,7 @@ def show_stock_info(chat_id):
     bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=markup)
 
 def show_support(chat_id):
-    support_link = get_setting('support_link') or "https://t.me/Jibohu1"
+    support_link = get_setting('support_link') or BRAND_SUPPORT_URL
     pe_h = pe('headphones', '\U0001F3A7')
     pe_fire = pe('fire', '\U0001F525')
     pe_chat = pe('chat', '\U0001F4AC')
@@ -11784,7 +11856,7 @@ def _show_number_display(chat_id, message_id, number, country_key, app_name, ext
     markup.row(ibtn("CC ON" if remove_cc else "Remove CC",
                     callback_data=f"toggle_cc|{app_name}|{country_key}|{number}",
                     style="danger", icon="trash"))
-    otp_link = _otp_group_links()[0]
+    otp_link = _otp_group_url()
     if otp_link:
         markup.row(ibtn("OTP Group", url=otp_link, style="success", icon="lock"))
     markup.row(ibtn("Back", callback_data="nav_back", style="primary", icon="back"))
@@ -12221,6 +12293,7 @@ EDITABLE_SETTINGS = {
     'support_link':     ('Support Link', 'str'),
     'watermark':        ('Watermark', 'str'),
     'bot_link':         ('Bot Link', 'str'),
+    'otp_group_link':   ('OTP Group Link', 'str'),
     'referral_reward':  ('Referral Reward ($)', 'float'),
     'referral_otp_threshold': ('Referral OTP Threshold', 'int'),
     'otp_price_user':   ('User OTP Price ($)', 'float'),
@@ -12283,7 +12356,7 @@ def show_admin_panel(chat_id, message_id=None):
     if not is_admin(chat_id):
         return
     data = load_data()
-    watermark = data.get("watermark", "MATRIXX PREMIUM")
+    watermark = data.get("watermark", BRAND_NAME)
     panels_count = len(get_all_sms_panels())
     admins_count = len(get_all_admins())
     text = (f"┌─────────────────────┐\n"
@@ -13375,7 +13448,7 @@ def handle_admin_callback(call, data, chat_id, msg_id):
                         style="success" if on else "danger", icon=icon)
 
         _mask = str(_card_setting('otp_card_mask') or 'default')
-        _header = str(_card_setting('otp_card_header') or 'Matrixx')
+        _header = str(_card_setting('otp_card_header') or BRAND_NAME)
         _lang = str(_card_setting('otp_card_lang') or 'EN')
         _win = _traffic_window_seconds() // 60
         markup = types.InlineKeyboardMarkup(row_width=1)
@@ -13401,7 +13474,7 @@ def handle_admin_callback(call, data, chat_id, msg_id):
                 pe('envelope', '\u2709\ufe0f') + " <b>DM CARD</b>\n" +
                 ("\u2501" * 19) + "\n"
                 "Shape of the OTP card sent to the user's DM. Group posts keep\n"
-                "the default Matrixx format. Tap a switch to flip it.",
+                "the default group format. Tap a switch to flip it.",
                 chat_id, msg_id, parse_mode="HTML", reply_markup=markup)
         except Exception as e:
             logger.warning(f"admin_otp_card render: {e}")
